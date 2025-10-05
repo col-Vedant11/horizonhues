@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ClimaDash</title>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-geosearch@3.11.0/dist/geosearch.css" />
+
+    <style>
+        body, html { margin: 0; padding: 0; font-family: sans-serif; }
+        #map { position: absolute; top: 0; left: 0; height: 100%; width: 100%; z-index: 1; }
+        #sidebar {
+            position: absolute; top: 0; right: 0; width: 350px; height: 100%;
+            background: rgba(255, 255, 255, 0.2); backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px); border-left: 1px solid rgba(255, 255, 255, 0.3);
+            box-shadow: -2px 0 5px rgba(0,0,0,0.2); z-index: 1000;
+            transform: translateX(100%); transition: transform 0.3s ease-in-out, width 0.3s ease-in-out;
+            padding: 1.5rem; box-sizing: border-box; overflow-y: auto;
+            display: flex; flex-direction: column;
+        }
+        #sidebar.open { transform: translateX(0); }
+        #sidebar.expanded { width: 65%; }
+        #sidebar-toggle {
+            position: absolute; top: 15px; right: 15px; width: 40px; height: 40px;
+            background-color: white; border: none; border-radius: 4px; cursor: pointer;
+            z-index: 1001; font-size: 1.5rem; line-height: 40px; text-align: center;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+        }
+        #logo {
+            width: 150px; display: block; margin: 0 auto 1rem;
+        }
+        #sidebar h2, #sidebar p { text-align: center; }
+        #results-view { display: none; }
+        #sidebar.results-view #controls-view { display: none; }
+        #sidebar.results-view #results-view { display: block; }
+        .controls-container { max-width: 300px; width: 100%; margin: 0 auto; }
+        .controls-container input { padding: 0.7rem; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px;}
+        .search-container { display: flex; align-items: center; margin-bottom: 1rem; }
+        .search-container input { flex-grow: 1; margin: 0; border-radius: 4px 0 0 4px; border-right: none; }
+        .date-inputs { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
+        .date-inputs input { width: 100%; margin: 0; text-align: center; }
+        #sidebar button {
+            padding: 0.7rem; background-color: #343a40; color: white;
+            border: none; cursor: pointer; display: flex;
+            align-items: center; justify-content: center;
+            transition: background-color 0.2s; border-radius: 4px;
+        }
+        #sidebar button:hover { background-color: #23272b; }
+        #getWeatherBtn { width: 100%; }
+        #searchBtn { width: auto; border-radius: 0 4px 4px 0; }
+        #backBtn { width: 100%; margin-top: 1rem; background-color: #6c757d;}
+        .controls-container input[type="number"]::-webkit-outer-spin-button,
+        .controls-container input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none; margin: 0;
+        }
+        .controls-container input[type="number"] { -moz-appearance: textfield; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+    <button id="sidebar-toggle">☰</button>
+
+    <div id="sidebar" class="open">
+        <div id="controls-view">
+            <img src="https://i.postimg.cc/cHQYC4hF/logo.png" alt="ClimaDash Logo" id="logo">
+            <p>Select a location, then enter a date.</p>
+            <div class="controls-container">
+                <div class="search-container">
+                    <input type="text" id="searchInput" placeholder="Search...">
+                    <button id="searchBtn">🔍</button>
+                </div>
+                <div class="date-inputs">
+                    <input type="number" id="dayInput" placeholder="Day">
+                    <input type="number" id="monthInput" placeholder="Month">
+                    <input type="number" id="yearInput" placeholder="Year">
+                </div>
+                <button id="getWeatherBtn">Get Weather Prediction</button>
+            </div>
+        </div>
+        <div id="results-view">
+            <div id="results"></div>
+            <canvas id="myChart" style="margin-top: 1rem;"></canvas>
+            <button id="backBtn">← Back to Search</button>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-geosearch@3.11.0/dist/geosearch.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script>
+        const sidebar = document.getElementById('sidebar');
+        const toggleBtn = document.getElementById('sidebar-toggle');
+        const backBtn = document.getElementById('backBtn');
+        const searchInput = document.getElementById('searchInput');
+        const searchBtn = document.getElementById('searchBtn');
+        const yearInput = document.getElementById('yearInput');
+        const monthInput = document.getElementById('monthInput');
+        const dayInput = document.getElementById('dayInput');
+        const getWeatherBtn = document.getElementById('getWeatherBtn');
+        const resultsDiv = document.getElementById('results');
+        const chartCanvas = document.getElementById('myChart').getContext('2d');
+        let myChart;
+        toggleBtn.addEventListener('click', () => {
+            sidebar.classList.remove('expanded');
+            sidebar.classList.remove('results-view');
+            sidebar.classList.toggle('open');
+        });
+        backBtn.addEventListener('click', () => {
+            sidebar.classList.remove('results-view');
+            sidebar.classList.remove('expanded');
+        });
+        const map = L.map('map').setView([12.97, 77.59], 10);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+        const marker = L.marker([12.97, 77.59], {draggable: true}).addTo(map);
+        map.on('click', (event) => marker.setLatLng(event.latlng));
+        const provider = new GeoSearch.OpenStreetMapProvider();
+        const doSearch = async () => {
+            const query = searchInput.value;
+            if (!query) return;
+            const results = await provider.search({ query });
+            if (results && results.length > 0) {
+                const { x, y } = results[0];
+                marker.setLatLng([y, x]);
+                map.setView([y, x], 13);
+            } else {
+                alert('Location not found.');
+            }
+        };
+        searchBtn.addEventListener('click', doSearch);
+        searchInput.addEventListener('keypress', (event) => {
+            if (event.key === 'Enter') doSearch();
+        });
+        getWeatherBtn.addEventListener('click', async () => {
+            const year = yearInput.value;
+            const month = monthInput.value;
+            const day = dayInput.value;
+            const location = marker.getLatLng();
+            if (!year || !month || !day) {
+                alert("Please enter a full date.");
+                return;
+            }
+            resultsDiv.innerHTML = "<p>Fetching data...</p>";
+            sidebar.classList.add('results-view');
+            let areaName = `Location (${location.lat.toFixed(2)}, ${location.lng.toFixed(2)})`;
+            try {
+                const geoResponse = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${location.lat}&lon=${location.lng}`);
+                const geoData = await geoResponse.json();
+                areaName = geoData.address.city || geoData.address.town || geoData.address.village || geoData.display_name.split(',')[0];
+            } catch (e) {
+                console.error("Reverse geocoding failed:", e);
+            }
+            const dateObj = new Date(year, month - 1, day);
+            const formattedDate = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'long', year: 'numeric' }).format(dateObj);
+            const apiUrl = `http://127.0.0.1:5000/weatherdata/${location.lat}/${location.lng}/${year}/${month}/${day}`;
+            fetch(apiUrl)
+                .then(response => response.json())
+                .then(data => {
+                    if (data.error) {
+                        sidebar.classList.remove('results-view');
+                        alert(`Error: ${data.error}`);
+                        return;
+                    }
+                    sidebar.classList.add('expanded');
+                    let resultsHTML = `<h4>Results for ${areaName}</h4><h5>on ${formattedDate}</h5><hr><p><strong>Historical Averages:</strong></p><p>Avg. Max Temp: ${data.daily_stats.historical_avg_max_temp} °C</p><p>Rain Chance: ${data.daily_stats.probability_of_rain * 100}%</p>`;
+                    if (data.predicted_stats.predicted_avg_max_temp) {
+                        resultsHTML += `<hr><p><strong>Prediction for ${year}:</strong></p><p>Predicted Temp: ${data.predicted_stats.predicted_avg_max_temp} °C</p><p>Predicted Rain Chance: ${data.predicted_stats.predicted_probability_of_rain * 100}%</p>`;
+                    }
+                    resultsDiv.innerHTML = resultsHTML;
+                    const weeklyData = data.weekly_trend;
+                    const chartData = {
+                        labels: weeklyData.labels,
+                        datasets: [{
+                            label: '7-Day Historical Temp Trend (°C)',
+                            data: weeklyData.data,
+                            fill: false,
+                            borderColor: 'rgb(52, 58, 64)',
+                            tension: 0.1
+                        }]
+                    };
+                    if (myChart) myChart.destroy();
+                    myChart = new Chart(chartCanvas, {
+                        type: 'line',
+                        data: chartData
+                    });
+                })
+                .catch(error => {
+                    sidebar.classList.remove('results-view');
+                    console.error('Error:', error);
+                    alert("Could not connect to the API. Is it running?");
+                });
+        });
+    </script>
+</body>
+</html>
